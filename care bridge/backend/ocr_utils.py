@@ -42,11 +42,13 @@ MAX_LONG_SIDE = 4200        # never go bigger (speed / memory)
 def _prepare_base(image):
     """Fix orientation, flatten to grayscale and resize to a good OCR size."""
     image = ImageOps.exif_transpose(image)
-    if image.mode in ("RGBA", "LA", "P"):
+    if image.mode in ("RGBA", "LA", "P", "PA"):
         image = image.convert("RGBA")
         background = Image.new("RGBA", image.size, (255, 255, 255, 255))
         background.alpha_composite(image)
-        image = background
+        image = background.convert("RGB")
+    elif image.mode not in ("L", "RGB"):
+        image = image.convert("RGB")
     gray = image.convert("L")
 
     long_side = max(gray.size)

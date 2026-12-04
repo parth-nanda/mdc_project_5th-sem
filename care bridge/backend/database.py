@@ -1,7 +1,8 @@
+import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-DATABASE_URL = "sqlite:///./carebridge.db"
+DATABASE_URL = os.environ.get("CAREBRIDGE_DB_URL", "sqlite:///./carebridge.db")
 
 engine = create_engine(
     DATABASE_URL,

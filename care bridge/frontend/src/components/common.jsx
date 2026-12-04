@@ -1,4 +1,5 @@
 import { initials } from "../lib";
+import { AlertCircleIcon, CheckCircleIcon, CloseIcon, FileTextIcon } from "./Icons";
 
 export function Avatar({ name, size = "md" }) {
   return <div className={`avatar avatar-${size}`}>{initials(name)}</div>;
@@ -13,7 +14,7 @@ export function Panel({ title, subtitle, action, children, className = "" }) {
             {title && <h3>{title}</h3>}
             {subtitle && <p>{subtitle}</p>}
           </div>
-          {action}
+          {action && <div className="panel-action">{action}</div>}
         </div>
       )}
       {children}
@@ -34,10 +35,12 @@ export function StatCard({ label, icon, tone = "teal", value, hint }) {
   );
 }
 
-export function EmptyState({ icon = "📭", title, hint, action }) {
+export function EmptyState({ icon, title, hint, action }) {
   return (
     <div className="empty-state">
-      <div className="empty-icon" aria-hidden="true">{icon}</div>
+      <div className="empty-icon" aria-hidden="true">
+        {icon || <FileTextIcon size={28} />}
+      </div>
       <strong>{title}</strong>
       {hint && <p>{hint}</p>}
       {action}
@@ -49,12 +52,12 @@ export function StatusPill({ status, label }) {
   const tone =
     status === "attention" ? "red"
     : status === "improving" || status === "good" || status === "complete" || status === "stable" ? "green"
-    : status === "moderate" || status === "pending" ? "amber"
+    : status === "moderate" || status === "pending" || status === "monitoring" ? "amber"
     : "gray";
   return <span className={`pill pill-${tone}`}>{label}</span>;
 }
 
-/* Pain chart: real axes, dots and dates, scales to any width */
+/* Pain chart: real axes, dots and dates, scales cleanly to any width */
 export function PainChart({ data, emptyText }) {
   const points = (data || []).filter((item) => item.pain !== null && item.pain !== undefined);
 
@@ -62,7 +65,7 @@ export function PainChart({ data, emptyText }) {
     return <div className="chart-empty">{emptyText}</div>;
   }
 
-  const W = 520, H = 220, left = 34, right = 14, top = 14, bottom = 34;
+  const W = 540, H = 220, left = 34, right = 16, top = 16, bottom = 34;
   const innerW = W - left - right;
   const innerH = H - top - bottom;
   const x = (i) => left + (i / (points.length - 1)) * innerW;
@@ -72,7 +75,7 @@ export function PainChart({ data, emptyText }) {
   const step = Math.ceil(points.length / 6);
 
   return (
-    <svg className="pain-chart" viewBox={`0 0 ${W} ${H}`} role="img">
+    <svg className="pain-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Pain trend chart">
       {[0, 2, 4, 6, 8, 10].map((v) => (
         <g key={v}>
           <line x1={left} x2={W - right} y1={y(v)} y2={y(v)} className="chart-grid" />
@@ -83,7 +86,7 @@ export function PainChart({ data, emptyText }) {
       <polyline points={line} className="chart-line" />
       {points.map((p, i) => (
         <g key={p.id ?? i}>
-          <circle cx={x(i)} cy={y(p.pain)} r="5" className="chart-dot" />
+          <circle cx={x(i)} cy={y(p.pain)} r="4.5" className="chart-dot" />
           {(i % step === 0 || i === points.length - 1) && (
             <text x={x(i)} y={H - 10} textAnchor="middle" className="chart-axis">
               {String(p.date).slice(5)}
@@ -100,9 +103,13 @@ export function Toasts({ toasts, onClose }) {
     <div className="toast-host" aria-live="polite">
       {toasts.map((toast) => (
         <div key={toast.id} className={`toast toast-${toast.type}`} role="status">
-          <span>{toast.type === "error" ? "⚠️" : "✓"}</span>
-          <div>{toast.message}</div>
-          <button type="button" onClick={() => onClose(toast.id)} aria-label="Close">×</button>
+          <span className="toast-icon" aria-hidden="true">
+            {toast.type === "error" ? <AlertCircleIcon size={18} /> : <CheckCircleIcon size={18} />}
+          </span>
+          <div className="toast-msg">{toast.message}</div>
+          <button type="button" className="toast-close" onClick={() => onClose(toast.id)} aria-label="Close">
+            <CloseIcon size={16} />
+          </button>
         </div>
       ))}
     </div>

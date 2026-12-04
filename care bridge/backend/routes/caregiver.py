@@ -110,6 +110,71 @@ def get_patient_requests(
     }
 
 
+@router.get("/authorized")
+def get_authorized_caregivers(
+    current_user=Depends(require_patient),
+    db: Session = Depends(get_db),
+):
+    patient_id = current_user["user_id"]
+
+    relationships = db.query(CaregiverPatient).filter(
+        CaregiverPatient.patient_id == patient_id,
+        CaregiverPatient.status == "active",
+    ).all()
+
+    caregivers = []
+    for rel in relationships:
+        caregiver = db.query(User).filter(
+            User.id == rel.caregiver_id,
+            User.role == "caregiver",
+        ).first()
+        if caregiver:
+            caregivers.append({
+                "request_id": rel.id,
+                "caregiver_id": caregiver.id,
+                "caregiver_name": caregiver.name,
+                "caregiver_email": caregiver.email,
+                "status": rel.status,
+            })
+
+    return {
+        "patient_id": patient_id,
+        "caregivers": caregivers,
+    }
+
+
+@router.get("/my-requests")
+def get_caregiver_sent_requests(
+    current_user=Depends(require_caregiver),
+    db: Session = Depends(get_db),
+):
+    caregiver_id = current_user["user_id"]
+
+    relationships = db.query(CaregiverPatient).filter(
+        CaregiverPatient.caregiver_id == caregiver_id,
+    ).all()
+
+    items = []
+    for rel in relationships:
+        patient = db.query(User).filter(
+            User.id == rel.patient_id,
+            User.role == "patient",
+        ).first()
+        if patient:
+            items.append({
+                "request_id": rel.id,
+                "patient_id": patient.id,
+                "patient_name": patient.name,
+                "patient_email": patient.email,
+                "status": rel.status,
+            })
+
+    return {
+        "caregiver_id": caregiver_id,
+        "requests": items,
+    }
+
+
 @router.put("/approve/{request_id}")
 def approve_caregiver(
     request_id: int,

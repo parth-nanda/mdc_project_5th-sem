@@ -1,4 +1,4 @@
-/** Header dropdown: a caregiver picks which patient they are looking at. */
+/** Header dropdown: a caregiver picks which patient they are viewing. */
 export default function PatientSwitcher({ app }) {
   const { t, user, authorizedPatients, selectedPatientId, selectCaregiverPatient } = app;
   if (user?.role !== "caregiver" || authorizedPatients.length === 0) return null;
@@ -13,7 +13,9 @@ export default function PatientSwitcher({ app }) {
         aria-label={t("switch.viewing")}
       >
         {authorizedPatients.map((item) => (
-          <option key={item.patient_id} value={item.patient_id}>{item.name}</option>
+          <option key={item.patient_id} value={item.patient_id}>
+            {item.name}
+          </option>
         ))}
       </select>
     </label>

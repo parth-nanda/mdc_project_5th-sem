@@ -1,8 +1,21 @@
 import { useEffect, useState } from "react";
-import { useLang } from "../i18n";
+import { useLang } from "../useLang";
 import { formatDate } from "../lib";
+import {
+  AlertTriangleIcon,
+  BanIcon,
+  BuildingIcon,
+  CalendarIcon,
+  CheckCircleIcon,
+  FileTextIcon,
+  InfoIcon,
+  PillIcon,
+  SquareStopIcon,
+  StethoscopeIcon,
+  Volume2Icon,
+} from "./Icons";
 
-/** Text that is read aloud by the "Listen" button */
+/** Text that is read aloud by the "Read Aloud" button */
 function buildSpeech(data, t) {
   const parts = [t("exp.title") + ".", data.summary];
 
@@ -23,35 +36,36 @@ function buildSpeech(data, t) {
 
 export default function ReportExplainer({ explanation }) {
   const { lang, t } = useLang();
-  const [speaking, setSpeaking] = useState(false);
+  const [speakingKey, setSpeakingKey] = useState(null);
   const canSpeak = typeof window !== "undefined" && "speechSynthesis" in window;
 
-  // Stop reading when the language changes or the card goes away
+  const data = explanation?.[lang];
+  const currentKey = `${lang}:${data?.summary || ""}`;
+  const speaking = speakingKey === currentKey;
+
   useEffect(() => {
-    setSpeaking(false);
     return () => {
       if (canSpeak) window.speechSynthesis.cancel();
     };
   }, [canSpeak, lang, explanation]);
 
-  const data = explanation?.[lang];
   if (!data) return null;
 
   function toggleSpeech() {
     if (!canSpeak) return;
     if (speaking) {
       window.speechSynthesis.cancel();
-      setSpeaking(false);
+      setSpeakingKey(null);
       return;
     }
     const utterance = new SpeechSynthesisUtterance(buildSpeech(data, t));
     utterance.lang = lang === "hi" ? "hi-IN" : "en-IN";
     utterance.rate = 0.92;
-    utterance.onend = () => setSpeaking(false);
-    utterance.onerror = () => setSpeaking(false);
+    utterance.onend = () => setSpeakingKey(null);
+    utterance.onerror = () => setSpeakingKey(null);
     window.speechSynthesis.cancel();
     window.speechSynthesis.speak(utterance);
-    setSpeaking(true);
+    setSpeakingKey(currentKey);
   }
 
   const patient = data.patient || {};
@@ -63,10 +77,23 @@ export default function ReportExplainer({ explanation }) {
       {/* ---------- header + summary ---------- */}
       <div className="explainer-head">
         <div className="explainer-head-top">
-          <h2>✦ {t("exp.title")}</h2>
+          <h2>
+            <FileTextIcon size={20} className="inline-icon" />
+            <span>{t("exp.title")}</span>
+          </h2>
           {canSpeak && (
             <button type="button" className="listen-btn" onClick={toggleSpeech}>
-              {speaking ? `■ ${t("exp.stop")}` : `🔊 ${t("exp.listen")}`}
+              {speaking ? (
+                <>
+                  <SquareStopIcon size={15} />
+                  <span>{t("exp.stop")}</span>
+                </>
+              ) : (
+                <>
+                  <Volume2Icon size={15} />
+                  <span>{t("exp.listen")}</span>
+                </>
+              )}
             </button>
           )}
         </div>
@@ -74,12 +101,29 @@ export default function ReportExplainer({ explanation }) {
         {data.summary && <p className="explainer-summary">{data.summary}</p>}
 
         <div className="chip-row">
-          {patient.age && <span className="chip">{t("exp.age")}: {patient.age}</span>}
-          {patient.hospital && <span className="chip">🏥 {patient.hospital}</span>}
-          {patient.doctor && <span className="chip">👨‍⚕️ {patient.doctor}</span>}
+          {patient.age && (
+            <span className="chip">
+              {t("exp.age")}: {patient.age}
+            </span>
+          )}
+          {patient.hospital && (
+            <span className="chip">
+              <BuildingIcon size={14} />
+              <span>{patient.hospital}</span>
+            </span>
+          )}
+          {patient.doctor && (
+            <span className="chip">
+              <StethoscopeIcon size={14} />
+              <span>{patient.doctor}</span>
+            </span>
+          )}
           {patient.admission_date && patient.discharge_date && (
             <span className="chip">
-              🛏 {patient.admission_date} → {patient.discharge_date}
+              <CalendarIcon size={14} />
+              <span>
+                {patient.admission_date} — {patient.discharge_date}
+              </span>
             </span>
           )}
         </div>
@@ -92,10 +136,13 @@ export default function ReportExplainer({ explanation }) {
         </div>
       )}
 
-      {/* ---------- warning signs: first, because they matter most ---------- */}
+      {/* ---------- warning signs ---------- */}
       {data.warning_signs?.length > 0 && (
         <div className="warn-box">
-          <div className="warn-title">🚨 {t("exp.warnTitle")}</div>
+          <div className="warn-title">
+            <AlertTriangleIcon size={19} />
+            <span>{t("exp.warnTitle")}</span>
+          </div>
           <p>{t("exp.warnDesc")}</p>
           <ul>
             {data.warning_signs.map((item) => (
@@ -108,7 +155,10 @@ export default function ReportExplainer({ explanation }) {
       {/* ---------- diagnosis ---------- */}
       {(data.diagnosis?.length > 0 || data.diagnosis_text) && (
         <section className="exp-section">
-          <h3>🩺 {t("exp.whatHappened")}</h3>
+          <h3>
+            <StethoscopeIcon size={18} className="inline-icon" />
+            <span>{t("exp.whatHappened")}</span>
+          </h3>
           {data.diagnosis?.map((item) => (
             <div className="exp-card" key={item.term}>
               <strong>{item.term}</strong>
@@ -126,7 +176,10 @@ export default function ReportExplainer({ explanation }) {
       {/* ---------- medicines ---------- */}
       {data.medicines?.length > 0 && (
         <section className="exp-section">
-          <h3>💊 {t("exp.meds")}</h3>
+          <h3>
+            <PillIcon size={18} className="inline-icon" />
+            <span>{t("exp.meds")}</span>
+          </h3>
           <p className="exp-hint">{t("exp.medsHint")}</p>
           <div className="exp-med-grid">
             {data.medicines.map((med, index) => (
@@ -137,16 +190,27 @@ export default function ReportExplainer({ explanation }) {
                 </div>
 
                 {med.schedule && (
-                  <div className="exp-row"><span>{t("exp.when")}</span>{med.schedule}</div>
+                  <div className="exp-row">
+                    <span>{t("exp.when")}</span>
+                    {med.schedule}
+                  </div>
                 )}
                 {med.duration && (
-                  <div className="exp-row"><span>{t("exp.howLong")}</span>{med.duration}</div>
+                  <div className="exp-row">
+                    <span>{t("exp.howLong")}</span>
+                    {med.duration}
+                  </div>
                 )}
                 <div className="exp-row">
                   <span>{t("exp.forWhat")}</span>
                   {med.purpose || <em>{t("exp.unknownMed")}</em>}
                 </div>
-                {med.tip && <div className="exp-tip">💡 {med.tip}</div>}
+                {med.tip && (
+                  <div className="exp-tip">
+                    <InfoIcon size={14} className="inline-icon" />
+                    <span>{med.tip}</span>
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -156,7 +220,10 @@ export default function ReportExplainer({ explanation }) {
       {/* ---------- appointments ---------- */}
       {data.followups?.length > 0 && (
         <section className="exp-section">
-          <h3>📅 {t("exp.appts")}</h3>
+          <h3>
+            <CalendarIcon size={18} className="inline-icon" />
+            <span>{t("exp.appts")}</span>
+          </h3>
           {data.followups.map((item, index) => (
             <div className="exp-appt" key={`${item.title}-${index}`}>
               <div className="exp-appt-date">
@@ -164,7 +231,7 @@ export default function ReportExplainer({ explanation }) {
               </div>
               <div>
                 <strong>{item.title}</strong>
-                {item.approximate && <p className="exp-hint">⚠️ {t("exp.apptApprox")}</p>}
+                {item.approximate && <p className="exp-hint">{t("exp.apptApprox")}</p>}
               </div>
             </div>
           ))}
@@ -176,12 +243,17 @@ export default function ReportExplainer({ explanation }) {
         <div className="do-dont">
           {data.dos?.length > 0 && (
             <div className="do-box">
-              <h3>✅ {t("exp.doTitle")}</h3>
+              <h3>
+                <CheckCircleIcon size={17} className="inline-icon" />
+                <span>{t("exp.doTitle")}</span>
+              </h3>
               <ul>
                 {data.dos.map((item) => (
                   <li key={item}>
                     {item}
-                    {lang === "hi" && original.has(item) && <em className="orig-tag">{t("exp.originalOnly")}</em>}
+                    {lang === "hi" && original.has(item) && (
+                      <em className="orig-tag">{t("exp.originalOnly")}</em>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -189,12 +261,17 @@ export default function ReportExplainer({ explanation }) {
           )}
           {data.donts?.length > 0 && (
             <div className="dont-box">
-              <h3>🚫 {t("exp.avoidTitle")}</h3>
+              <h3>
+                <BanIcon size={17} className="inline-icon" />
+                <span>{t("exp.avoidTitle")}</span>
+              </h3>
               <ul>
                 {data.donts.map((item) => (
                   <li key={item}>
                     {item}
-                    {lang === "hi" && original.has(item) && <em className="orig-tag">{t("exp.originalOnly")}</em>}
+                    {lang === "hi" && original.has(item) && (
+                      <em className="orig-tag">{t("exp.originalOnly")}</em>
+                    )}
                   </li>
                 ))}
               </ul>

@@ -1,19 +1,22 @@
 from fastapi import APIRouter, UploadFile, File, Depends, HTTPException
 from sqlalchemy.orm import Session
 import os
+import re
 import fitz
 import pymupdf
 import pytesseract
-from PIL import Image
+from PIL import Image, ImageFile, UnidentifiedImageError
 from io import BytesIO
 from datetime import date, datetime
 
+from auth_dependency import get_current_user
 from database import get_db
-from models import MedicalDocument, User, Medicine, FollowUp
+from models import CaregiverPatient, FollowUp, MedicalDocument, Medicine, User
 from agents.document_agent import analyze_document
 from agents.report_explainer import explain_report
 from ocr_utils import read_image, merge_quality, sanitize_text, assess_quality
 
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 router = APIRouter(
     prefix="/documents",
@@ -21,8 +24,11 @@ router = APIRouter(
 )
 
 
-UPLOAD_DIR = "../uploads"
+UPLOAD_DIR = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "uploads")
+)
 os.makedirs(UPLOAD_DIR, exist_ok=True)
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB
 
 # ============================================================
 # OCR HELPERS
@@ -78,13 +84,18 @@ def extract_text_with_ocr_from_pdf(file_path):
     """
     pages = []
     texts = []
+    pdf_document = None
 
     try:
         pdf_document = pymupdf.open(file_path)
+        if len(pdf_document) == 0:
+            raise HTTPException(status_code=400, detail="The uploaded PDF has no pages.")
 
         for page_number, page in enumerate(pdf_document):
-            # 3x resolution (about 216 DPI) gives OCR enough detail for small print.
-            pixmap = page.get_pixmap(matrix=pymupdf.Matrix(3, 3), alpha=False)
+            # 3x resolution (about 216 DPI) on standard pages, capped for oversized pages.
+            long_pt = max(page.rect.width, page.rect.height, 1.0)
+            zoom = min(3.0, max(1.0, 2600.0 / long_pt))
+            pixmap = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
             image = Image.open(BytesIO(pixmap.tobytes("png")))
 
             result = ocr_image(image)
@@ -93,8 +104,6 @@ def extract_text_with_ocr_from_pdf(file_path):
             if result["text"]:
                 texts.append(f"--- Page {page_number + 1} ---\n{result['text']}")
 
-        pdf_document.close()
-
     except HTTPException:
         raise
     except Exception as e:
@@ -102,21 +111,30 @@ def extract_text_with_ocr_from_pdf(file_path):
             status_code=400,
             detail=f"Could not perform OCR on PDF: {str(e)}"
         )
+    finally:
+        if pdf_document is not None:
+            pdf_document.close()
 
     return "\n\n".join(texts).strip(), merge_quality(pages)
 
 
 def extract_text_from_image(file_path):
     """
-    OCR a JPG/JPEG/PNG photo. Returns (text, quality).
+    OCR a JPG/JPEG/PNG document image. Returns (text, quality).
     """
     try:
-        image = Image.open(file_path)
-        result = ocr_image(image)
+        with Image.open(file_path) as image:
+            image.load()
+            result = ocr_image(image)
         return result["text"], result["quality"]
 
     except HTTPException:
         raise
+    except (UnidentifiedImageError, OSError) as e:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not read the image file. Please upload a valid, uncorrupted PNG or JPG document."
+        ) from e
     except Exception as e:
         raise HTTPException(
             status_code=400,
@@ -283,12 +301,47 @@ def build_analysis(text, ocr_quality):
 # care-plan information for human verification.
 # ============================================================
 
+def _authorize_document_access(db: Session, current_user: dict, patient_id: int):
+    """Ensure the authenticated user is either the patient or an approved active caregiver."""
+    user_id = current_user["user_id"]
+    role = current_user["role"]
+
+    if role == "patient":
+        if user_id != patient_id:
+            raise HTTPException(
+                status_code=403,
+                detail="You are not authorized to access another patient's documents",
+            )
+        return
+
+    if role == "caregiver":
+        relationship = (
+            db.query(CaregiverPatient)
+            .filter(
+                CaregiverPatient.caregiver_id == user_id,
+                CaregiverPatient.patient_id == patient_id,
+                CaregiverPatient.status == "active",
+            )
+            .first()
+        )
+        if not relationship:
+            raise HTTPException(
+                status_code=403,
+                detail="Caregiver is not authorized to access this patient's documents",
+            )
+        return
+
+    raise HTTPException(status_code=403, detail="Access denied")
+
+
 @router.post("/upload/{user_id}")
 async def upload_document(
     user_id: int,
     file: UploadFile = File(...),
-    db: Session = Depends(get_db)
+    current_user=Depends(get_current_user),
+    db: Session = Depends(get_db),
 ):
+    _authorize_document_access(db, current_user, user_id)
 
     # --------------------------------------------------------
     # Check patient
@@ -363,8 +416,22 @@ async def upload_document(
             detail="Uploaded file is empty"
         )
 
+    if len(contents) > MAX_UPLOAD_BYTES:
+
+        raise HTTPException(
+            status_code=400,
+            detail="File is too large. Maximum allowed size is 15 MB."
+        )
+
     with open(file_path, "wb") as f:
         f.write(contents)
+
+    def _cleanup_file():
+        try:
+            if os.path.exists(file_path):
+                os.remove(file_path)
+        except OSError:
+            pass
 
     # --------------------------------------------------------
     # Extract text
@@ -378,62 +445,71 @@ async def upload_document(
     extraction_method = "unknown"
     ocr_quality = assess_quality(100, 100, 100.0)  # real text layer = trusted
 
-    if file_extension == ".pdf":
+    try:
+        if file_extension == ".pdf":
+            pdf_document = None
+            try:
+                pdf_document = pymupdf.open(file_path)
+                if len(pdf_document) == 0:
+                    raise HTTPException(status_code=400, detail="The uploaded PDF contains no pages.")
 
-        try:
-            pdf_document = pymupdf.open(file_path)
+                text_parts = []
 
-            text_parts = []
+                for page in pdf_document:
+                    page_text = page.get_text().strip()
 
-            for page in pdf_document:
-                page_text = page.get_text().strip()
+                    if page_text:
+                        text_parts.append(page_text)
 
-                if page_text:
-                    text_parts.append(page_text)
+                extracted_text = "\n\n".join(
+                    text_parts
+                ).strip()
 
-            pdf_document.close()
+            except HTTPException:
+                raise
+            except Exception as e:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Could not read PDF: {str(e)}"
+                )
+            finally:
+                if pdf_document is not None:
+                    pdf_document.close()
 
-            extracted_text = "\n\n".join(
-                text_parts
-            ).strip()
+            # Check if extracted PDF text is real readable text (not empty or broken cid glyphs)
+            usable_text = re.sub(r"\(cid:\d+\)|\ufffd", "", extracted_text).strip()
+            if len(usable_text) >= 30:
+                extracted_text = usable_text
+                extraction_method = "pdf_text"
 
-        except Exception as e:
-
-            raise HTTPException(
-                status_code=400,
-                detail=f"Could not read PDF: {str(e)}"
-            )
-
-        # If the PDF has no useful text layer, use OCR.
-        # A very tiny text layer is also treated as a scanned document.
-        if len(extracted_text) >= 30:
-            extraction_method = "pdf_text"
+            else:
+                extracted_text, ocr_quality = extract_text_with_ocr_from_pdf(
+                    file_path
+                )
+                extraction_method = "ocr"
 
         else:
-            extracted_text, ocr_quality = extract_text_with_ocr_from_pdf(
+            extracted_text, ocr_quality = extract_text_from_image(
                 file_path
             )
             extraction_method = "ocr"
 
-    else:
-        extracted_text, ocr_quality = extract_text_from_image(
-            file_path
-        )
-        extraction_method = "ocr"
+        # --------------------------------------------------------
+        # Final OCR/text validation
+        # --------------------------------------------------------
 
-    # --------------------------------------------------------
-    # Final OCR/text validation
-    # --------------------------------------------------------
+        if not extracted_text.strip():
 
-    if not extracted_text.strip():
-
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "No readable text could be extracted from the "
-                "uploaded document. Please upload a clearer scan/photo."
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "No readable text could be extracted from the uploaded document. "
+                    "The file may be blank, blurry, or unreadable. Please upload a clearer document."
+                )
             )
-        )
+    except Exception:
+        _cleanup_file()
+        raise
 
     # --------------------------------------------------------
     # Analyse (skipped when the OCR result is too poor to trust)
@@ -492,6 +568,7 @@ async def upload_document(
 def reanalyze_document(
     document_id: int,
     body: dict,
+    current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
 
@@ -501,6 +578,8 @@ def reanalyze_document(
 
     if not document:
         raise HTTPException(status_code=404, detail="Medical document not found")
+
+    _authorize_document_access(db, current_user, document.user_id)
 
     text = (body.get("text") or "").strip()
 
@@ -539,6 +618,7 @@ def reanalyze_document(
 def confirm_care_plan(
     document_id: int,
     care_plan: dict,
+    current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
 
@@ -558,6 +638,8 @@ def confirm_care_plan(
             status_code=404,
             detail="Medical document not found"
         )
+
+    _authorize_document_access(db, current_user, document.user_id)
 
     user_id = document.user_id
 
@@ -580,17 +662,11 @@ def confirm_care_plan(
         ):
             continue
 
-        name = medicine_data.get(
-            "name"
-        )
+        name = (medicine_data.get("name") or "").strip()
 
-        dosage = medicine_data.get(
-            "dosage"
-        )
+        dosage = (medicine_data.get("dosage") or "").strip() or None
 
-        schedule = medicine_data.get(
-            "schedule"
-        )
+        schedule = (medicine_data.get("schedule") or "").strip() or None
 
         if not name:
 
@@ -820,6 +896,7 @@ def confirm_care_plan(
 @router.get("/explain/{document_id}")
 def explain_uploaded_document(
     document_id: int,
+    current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
 
@@ -835,6 +912,8 @@ def explain_uploaded_document(
             status_code=404,
             detail="Medical document not found"
         )
+
+    _authorize_document_access(db, current_user, document.user_id)
 
     # Older uploads may contain OCR junk: clean it before explaining.
     text, quality = sanitize_text(document.extracted_text or "")
@@ -872,8 +951,10 @@ def explain_uploaded_document(
 @router.get("/{user_id}")
 def get_documents(
     user_id: int,
+    current_user=Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    _authorize_document_access(db, current_user, user_id)
 
     patient = db.query(User).filter(
         User.id == user_id,

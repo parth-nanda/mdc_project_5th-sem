@@ -7,17 +7,33 @@ export class ApiError extends Error {
   }
 }
 
-/** fetch wrapper: adds the login token, parses JSON, throws readable errors */
+/** fetch wrapper: adds auth token, request timeout, parses JSON, throws readable errors */
 export async function api(path, options = {}) {
-  const headers = { ...(options.headers || {}) };
+  const { timeoutMs, ...fetchOptions } = options;
+  const headers = { ...(fetchOptions.headers || {}) };
   const token = localStorage.getItem("carebridge_token");
   if (token) headers.Authorization = `Bearer ${token}`;
 
+  const isFormData = typeof FormData !== "undefined" && fetchOptions.body instanceof FormData;
+  const effectiveTimeout = timeoutMs ?? (isFormData ? 120_000 : 30_000);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
+
   let response;
   try {
-    response = await fetch(`${API}${path}`, { ...options, headers });
-  } catch {
+    response = await fetch(`${API}${path}`, {
+      ...fetchOptions,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new ApiError("timeout", 408);
+    }
     throw new ApiError("network", 0);
+  } finally {
+    clearTimeout(timer);
   }
 
   let data = null;
@@ -28,6 +44,10 @@ export async function api(path, options = {}) {
   }
 
   if (!response.ok) {
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      const detail = typeof data?.detail === "string" ? data.detail : "";
+      throw new ApiError(detail || "server", response.status);
+    }
     const detail = typeof data?.detail === "string" ? data.detail : "";
     throw new ApiError(detail || "generic", response.status);
   }
@@ -46,6 +66,14 @@ export function initials(name) {
     .toUpperCase();
 }
 
+export function localTodayIso() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 export function greetingKey() {
   const hour = new Date().getHours();
   if (hour < 12) return "greeting.morning";
@@ -53,7 +81,7 @@ export function greetingKey() {
   return "greeting.evening";
 }
 
-/** "2026-09-25" -> "25 Sept 2026" / "25 सित॰ 2026" using the browser's own locale data */
+/** "2026-09-25" -> "25 Sept 2026" using the browser's locale */
 export function formatDate(value, lang) {
   if (!value) return "";
   const parsed = new Date(`${String(value).slice(0, 10)}T00:00:00`);
@@ -68,7 +96,6 @@ export function formatDate(value, lang) {
 /**
  * Build one consistent view of the three agents + overall care from the
  * backend (patient route and caregiver route return different shapes).
- * Only status CODES are used, so every message can be translated.
  */
 export function normalizeCoordinator(raw, source) {
   let recovery = "no_data";

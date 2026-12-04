@@ -1,4 +1,5 @@
 
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -37,6 +38,12 @@ app = FastAPI(
 # CORS CONFIGURATION
 # =========================================================
 
+_extra_origins = [
+    origin.strip()
+    for origin in os.environ.get("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -46,7 +53,9 @@ app.add_middleware(
         "http://127.0.0.1:5174",
         "https://carebridge-frontend.vercel.app",
         "https://carebridge-frontend-apyvzbxs7-care-bridge6.vercel.app",
+        *_extra_origins,
     ],
+    allow_origin_regex=r"https://carebridge-frontend.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

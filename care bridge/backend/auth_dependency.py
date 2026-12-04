@@ -1,9 +1,35 @@
+import os
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 
-SECRET_KEY = "carebridge-secret-key"
 ALGORITHM = "HS256"
+
+_INSECURE_DEFAULTS = {"", "carebridge-secret-key", "changeme", "secret"}
+
+
+def _load_secret_key() -> str:
+    env_secret = (os.environ.get("CAREBRIDGE_SECRET_KEY") or "").strip()
+    is_prod = (
+        os.environ.get("RENDER", "").strip().lower() == "true"
+        or os.environ.get("ENVIRONMENT", "").strip().lower() in ("production", "prod")
+        or os.environ.get("APP_ENV", "").strip().lower() in ("production", "prod")
+        or os.environ.get("CAREBRIDGE_ENV", "").strip().lower() in ("production", "prod")
+    )
+
+    if is_prod and env_secret in _INSECURE_DEFAULTS:
+        raise RuntimeError(
+            "CAREBRIDGE_SECRET_KEY must be set to a strong, non-default secret in production."
+        )
+
+    if env_secret:
+        return env_secret
+
+    # Local development / test fallback only (never used when production env flags are set)
+    return "carebridge-local-dev-secret"
+
+
+SECRET_KEY = _load_secret_key()
 
 security = HTTPBearer(auto_error=True)
 
